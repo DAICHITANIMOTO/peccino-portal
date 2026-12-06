@@ -565,14 +565,14 @@ def _base_players():
 
 def test_apply_roster_edit_add_retire_and_idempotent():
     roster = {"players": [
-        {"key": "谷本大知", "name": "谷本 改名しない", "number": "10", "throws": "右", "bats": "左", "pr": "新しい紹介"},
+        {"key": "谷本大知", "name": "谷本大知", "number": "10", "throws": "右", "bats": "左", "pr": "新しい紹介"},
         {"key": "将軍", "name": "将軍", "active": False},
         {"key": "new_abc", "name": "新人太郎", "number": "50", "position": "外野手", "throws": "左", "bats": "左",
          "age": "22", "role_and_join_year": "2026年度入団", "pr": ""},
     ]}
     out = ms.merge(_base_players(), [], roster)
     by = {p["name"]: p for p in out["players"]}
-    t = by["谷本大知"]  # 改名はしない(成績が名前で紐づくため)
+    t = by["谷本大知"]
     assert (t["number"], t["throw_bat"], t["main_info"], t["pr"], t["active"]) == \
         ("10", "右投 / 左打", "内野手 / 右左 / 24歳", "新しい紹介", True)
     assert by["将軍"]["active"] is False and by["将軍"]["main_info"] == "コーチ / 右右 / 498歳"
@@ -613,3 +613,69 @@ def test_game_entry_linescore_keeps_unplayed_bottom_as_none():
     sub["linescore"] = {"self": [4, 0, None], "opp": [0, 1, 0]}
     e = ms.game_entry_from_submission(sub)
     assert e["linescore"] == {"first": "opp", "self": [4, 0, None], "opp": [0, 1, 0]}
+
+
+# ---- 2026-12 要望: 登録名の変更・助っ人・打順画面での交代 ----
+
+def test_rename_moves_past_stats_and_old_submissions_to_new_name():
+    base = _base_players()
+    base["batting_logs"] = [{"game_id": "g1", "number": "1", "name": "谷本大知", "pa": 4, "h": 2}]
+    base["detail_2026"] = {"谷本大知": {"batting": {"batted_balls": [{"direction": "左"}]}}}
+    roster = {"players": [{"key": "谷本大知", "name": "谷本", "number": "1", "throws": "右", "bats": "右"}]}
+    sub = load_fixture("game_normal.json")  # 改名前に記録した試合（旧名のまま）
+    sub["_stem"] = "2026-08-30_神戸グフ"
+    out = ms.merge(base, [sub], roster)
+    names = {p["name"] for p in out["players"]}
+    assert "谷本" in names and "谷本大知" not in names
+    logs = [b for b in out["batting_logs"] if b["name"] == "谷本"]
+    assert len(logs) == 2 and not [b for b in out["batting_logs"] if b["name"] == "谷本大知"]
+    new_row = next(b for b in logs if b["game_id"] != "g1")
+    assert new_row["is_roster_member"] is True and new_row["number"] == "1" and new_row["sb"] == 2
+    assert "谷本" in out["detail_2026"] and "谷本大知" not in out["detail_2026"]
+    # 何度マージしても同じ（冪等）
+    assert ms.merge(out, [sub], roster)["batting_logs"] == out["batting_logs"]
+
+
+def test_rename_of_added_player_uses_former_names():
+    base = _base_players()
+    roster = {"players": [{"key": "new_x", "name": "新人二郎", "former_names": ["新人太郎"], "number": "50"}]}
+    sub = load_fixture("game_normal.json")
+    sub["lineup"][0]["name"] = "新人太郎"
+    for ab in sub["atBats"]:
+        if ab["order"] == 1:
+            ab["batter"] = "新人太郎"
+    sub["playerTally"]["新人太郎"] = sub["playerTally"].pop("谷本大知")
+    sub["_stem"] = "2026-08-30_神戸グフ"
+    out = ms.merge(base, [sub], roster)
+    assert {b["name"] for b in out["batting_logs"]} >= {"新人二郎"}
+    assert not [b for b in out["batting_logs"] if b["name"] == "新人太郎"]
+
+
+def test_helpers_are_not_in_player_or_team_stats():
+    sub = load_fixture("game_normal.json")
+    sub["_stem"] = "2026-08-30_神戸グフ"
+    sub["lineup"][1]["helper"] = True          # 2番 福田龍之介 を助っ人扱い
+    helper = sub["lineup"][1]["name"]
+    sub["playerTally"][helper] = {"rbi": 3, "run": 1}
+    sub["pitchers"] = [{"order": 1, "name": helper, "outs": 9, "r": 1}, {"order": 2, "name": "中村駿", "outs": 12}]
+    logs = ms.batting_logs_from_submission(sub, {})
+    assert helper not in {r["name"] for r in logs}
+    assert helper not in {r["name"] for r in ms.pitching_logs_from_submission(sub, {})}
+    assert helper not in ms.batted_balls_from_submission(sub, {})
+    # helpers 一覧だけで指定されていても除外する
+    sub2 = load_fixture("game_normal.json"); sub2["_stem"] = sub["_stem"]; sub2["helpers"] = [helper]
+    assert helper not in {r["name"] for r in ms.batting_logs_from_submission(sub2, {})}
+
+
+def test_pinch_hitter_row_with_same_order_is_substitute():
+    sub = load_fixture("game_normal.json")
+    sub["_stem"] = "2026-08-30_神戸グフ"
+    last = max(r["order"] for r in sub["lineup"])
+    sub["lineup"].append({"order": last, "name": "代打太郎", "position": "代打"})
+    sub["atBats"].append({"order": last, "batter": "代打太郎", "inning": 7, "pa": 1, "result": "単打",
+                          "position": 8, "ballType": "ライナー", "notation": "8安直"})
+    logs = {r["name"]: r for r in ms.batting_logs_from_submission(sub, {})}
+    ph = logs["代打太郎"]
+    assert (ph["order"], ph["started"], ph["position"], ph["pa"], ph["h"]) == (last, "途中", "打", 1, 1)
+    starter = next(r for r in sub["lineup"] if r["order"] == last and r["name"] != "代打太郎")["name"]
+    assert logs[starter]["started"] == "先発"

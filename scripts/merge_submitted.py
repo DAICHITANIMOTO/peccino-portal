@@ -221,10 +221,21 @@ def _pa_notation(ab: dict) -> str:
     return f"{'' if pos is None else pos}{short}{tc}"
 
 
+SUB_POSITIONS = ("代打", "代走", "守備")
+
+
+def helper_names(sub: dict) -> set:
+    """助っ人(チーム成績・個人成績に残さない選手)の名前。lineup の helper フラグと helpers 一覧の両方を見る。"""
+    names = {str(n) for n in (sub.get("helpers") or []) if n}
+    names |= {r["name"] for r in sub.get("lineup", []) if isinstance(r, dict) and r.get("helper") and r.get("name")}
+    return names
+
+
 def batted_balls_from_submission(sub: dict, bats: dict) -> dict:
     """選手名 -> [{direction, type, hit, src:'app'}]。打球が飛んで守備位置と打球タイプが
     両方ある打席だけをスプレーチャート用に集計する。hit=安打かどうか(太線/細線の出し分け用)。"""
     lineup_by_order = {r["order"]: r for r in sub["lineup"]}
+    helpers = helper_names(sub)
     out: dict = {}
     for ab in sub["atBats"]:
         if ab.get("result") not in BATTED_RESULTS:
@@ -234,7 +245,7 @@ def batted_balls_from_submission(sub: dict, bats: dict) -> dict:
         if pos is None or bt is None:
             continue
         name = ab.get("batter") or lineup_by_order.get(ab["order"], {}).get("name", "")
-        if not name:
+        if not name or name in helpers:
             continue
         out.setdefault(name, []).append({
             "direction": _direction_from_position(pos, bats.get(name, "右")),
@@ -269,6 +280,15 @@ def batting_logs_from_submission(sub: dict, roster: dict) -> list[dict]:
     # atBats の batter を優先し、行を分ける
     lineup_by_order = {r["order"]: r for r in sub["lineup"]}
     subbed_in = {s.get("order") for s in sub.get("substitutions", []) if s.get("type") == "bat"}
+    helpers = helper_names(sub)
+    # 打順画面で「代打・代走・守備」として入れた選手は途中出場。名前ごとの守備位置も lineup から引く
+    row_by_name = {}
+    for lr in sub["lineup"]:
+        if lr.get("name") and lr["name"] not in row_by_name:
+            row_by_name[lr["name"]] = lr
+
+    def started_of(lr: dict) -> str:
+        return "途中" if lr.get("position") in SUB_POSITIONS else "先発"
 
     rows: dict[str, dict] = {}
 
@@ -283,16 +303,18 @@ def batting_logs_from_submission(sub: dict, roster: dict) -> list[dict]:
 
     # まず lineup の全員を pa=0 で用意
     for lr in sub["lineup"]:
+        if lr["name"] in helpers:
+            continue
         short = POS_FULL_TO_SHORT.get(lr.get("position", ""), "")
-        ensure(lr["name"], lr["order"], short, "先発")
+        ensure(lr["name"], lr["order"], short, started_of(lr))
 
     # atBats を打者ごとに集計(打席順に)
     for ab in sorted(sub["atBats"], key=lambda a: (a.get("order", 0), a.get("pa", 0))):
         name = ab.get("batter") or lineup_by_order.get(ab["order"], {}).get("name", "")
-        if not name:
+        if not name or name in helpers:
             continue
         started = "途中" if ab["order"] in subbed_in and name not in {l["name"] for l in sub["lineup"]} else "先発"
-        lr = lineup_by_order.get(ab["order"], {})
+        lr = row_by_name.get(name) or lineup_by_order.get(ab["order"], {})
         short = POS_FULL_TO_SHORT.get(lr.get("position", ""), "")
         row = ensure(name, ab["order"], short, started)
         row.setdefault("pa_log", []).append(_pa_notation(ab))
@@ -325,6 +347,8 @@ def batting_logs_from_submission(sub: dict, roster: dict) -> list[dict]:
 
     # タリー(打点/得点/失策/盗塁/盗塁死)を反映
     for name, t in tally.items():
+        if name in helpers:
+            continue
         row = rows.get(name) or ensure(name, 0, "", "途中")
         row["rbi"] = int(t.get("rbi", 0))
         row["r"] = int(t.get("run", 0))
@@ -416,6 +440,11 @@ def pitching_logs_from_manual(sub: dict, roster: dict) -> list[dict]:
 
 
 def pitching_logs_from_submission(sub: dict, roster: dict) -> list[dict]:
+    helpers = helper_names(sub)
+    return [r for r in _pitching_logs_from_submission(sub, roster) if r["name"] not in helpers]
+
+
+def _pitching_logs_from_submission(sub: dict, roster: dict) -> list[dict]:
     game_id = game_id_for(sub)
     manual = pitching_logs_from_manual(sub, roster)
     if manual:
@@ -537,9 +566,91 @@ def apply_roster(out: dict, roster: dict | None) -> None:
         p["active"] = e.get("active", True) is not False
 
 
+def rename_map(roster: dict | None) -> dict:
+    """名簿で登録名を変えた選手の 旧名 -> 新名。key(=元の名前)と former_names(変更前の名前)の両方を見る。"""
+    m: dict = {}
+    for e in (roster or {}).get("players", []):
+        if not isinstance(e, dict):
+            continue
+        name = str(e.get("name") or "").strip()
+        if not name:
+            continue
+        olds = [str(x).strip() for x in (e.get("former_names") or []) if str(x).strip()]
+        key = str(e.get("key") or "").strip()
+        if key and not key.startswith("new_"):
+            olds.append(key)
+        for o in olds:
+            if o and o != name:
+                m[o] = name
+    return m
+
+
+def apply_renames(out: dict, m: dict) -> None:
+    """登録名の変更を、選手名鑑・打撃/投手の記録・打球データ(detail_2026)に反映する(冪等)。"""
+    if not m:
+        return
+    # 名鑑: 新しい名前の行がすでにあれば旧名の行は消す。無ければ旧名の行を新しい名前に
+    names = {p["name"] for p in out.get("players", [])}
+    kept = []
+    for p in out.get("players", []):
+        new = m.get(p["name"])
+        if new:
+            if new in names:
+                continue
+            p["name"] = new
+            names.add(new)
+        kept.append(p)
+    out["players"] = kept
+    for key in ("batting_logs", "pitching_logs"):
+        for r in out.get(key, []):
+            if r.get("name") in m:
+                r["name"] = m[r["name"]]
+    d26 = out.get("detail_2026") or {}
+    for old, new in m.items():
+        if old not in d26:
+            continue
+        src = d26.pop(old)
+        if new not in d26:
+            d26[new] = src
+            continue
+        dst = d26[new]
+        sb = (src.get("batting") or {}).get("batted_balls") or []
+        dst.setdefault("batting", {}).setdefault("batted_balls", []).extend(sb)
+
+
+def rename_submission(sub: dict, m: dict) -> dict:
+    """登録名を変える前に記録した試合も、新しい名前で集計できるように名前を付け替えた複製を返す。"""
+    if not m:
+        return sub
+    import copy as _copy
+    s = _copy.deepcopy(sub)
+    f = lambda n: m.get(n, n)  # noqa: E731
+    for r in s.get("lineup", []):
+        if isinstance(r, dict) and "name" in r:
+            r["name"] = f(r["name"])
+    for ab in s.get("atBats", []):
+        if ab.get("batter"):
+            ab["batter"] = f(ab["batter"])
+    for p in s.get("pitchers") or []:
+        if p.get("name"):
+            p["name"] = f(p["name"])
+    for d in s.get("defense", []):
+        if d.get("fielder"):
+            d["fielder"] = f(d["fielder"])
+    if isinstance(s.get("playerTally"), dict):
+        s["playerTally"] = {f(k): v for k, v in s["playerTally"].items()}
+    for sb in s.get("substitutions", []):
+        if isinstance(sb.get("detail"), str):
+            for o, n in m.items():
+                sb["detail"] = sb["detail"].replace(o, n)
+    return s
+
+
 def merge(base: dict, submissions: list[dict], roster_file: dict | None = None) -> dict:
     import copy as _copy
     out = _copy.deepcopy(base)
+    renames = rename_map(roster_file)
+    apply_renames(out, renames)
     apply_roster(out, roster_file)
     roster = roster_index(out)
     bats = roster_bats(out)
@@ -560,7 +671,7 @@ def merge(base: dict, submissions: list[dict], roster_file: dict | None = None) 
             ]
 
     seen: set[str] = set()
-    for s in submissions:
+    for s in (rename_submission(x, renames) for x in submissions):
         gid = game_id_for(s)
         if gid in seen:
             print(f"[skip] {gid}: 同じ game_id の試合が複数あります", file=sys.stderr)
