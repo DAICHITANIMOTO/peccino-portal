@@ -7,6 +7,9 @@
  *
  * エンドポイント:
  *   GET  /health            -> { ok: true, time }
+ *   GET  /health?deep=1     -> GitHub の鍵(GH_TOKEN)で実際に読めるかも確認する
+ *                             { ok, time, github: "ok"|"error", githubStatus, tokenExpires }
+ *                             週1の自動チェック(Mac の launchd)が叩き、ok:false なら LINE に通知する
  *   POST /submit            body { secret, id, gameJson, gameText }
  *                             submitted-games/<id>.json と <id>.txt を作成/上書き
  *   POST /delete            body { secret, id }
@@ -90,6 +93,27 @@ async function getSha(env, path) {
   throw new Error(`GitHub GET ${path}: ${res.status} ${await res.text()}`);
 }
 
+// 鍵(GH_TOKEN)が生きているかの確認。読み取りだけ・10分キャッシュ(GitHub API の無駄打ち防止)
+let deepCache = null;
+async function checkGitHub(env) {
+  const now = Date.now();
+  if (deepCache && now - deepCache.at < 10 * 60_000) return deepCache.result;
+  let result;
+  try {
+    const res = await fetch(`${GH_API}/repos/${REPO}/contents/${DIR}?ref=${BRANCH}`, { headers: ghHeaders(env) });
+    result = {
+      github: res.status === 200 ? "ok" : "error",
+      githubStatus: res.status,
+      // fine-grained PAT は有効期限をこのヘッダで返す(期限なしなら付かない)
+      tokenExpires: res.headers.get("github-authentication-token-expiration") || null,
+    };
+  } catch (e) {
+    result = { github: "error", githubStatus: 0, tokenExpires: null };
+  }
+  deepCache = { at: now, result };
+  return result;
+}
+
 async function putFile(env, path, content, message) {
   const sha = await getSha(env, path);
   const body = { message, content: b64(content), branch: BRANCH };
@@ -119,7 +143,12 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return json({ ok: true, time: new Date().toISOString() });
+      const time = new Date().toISOString();
+      if (url.searchParams.get("deep") !== "1") return json({ ok: true, time });
+      const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+      if (rateLimited(ip)) return json({ ok: false, error: "しばらく待ってから再試行してください" }, 429);
+      const g = await checkGitHub(env);
+      return json({ ok: g.github === "ok", time, ...g });
     }
 
     if (request.method === "POST" && (url.pathname === "/submit" || url.pathname === "/delete")) {

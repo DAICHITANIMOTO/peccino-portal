@@ -48,6 +48,19 @@ const GAME = { app: "peccino-score-input", game: { date: "2026-08-30", opponent:
 
 console.log("== Worker 検証 ==");
 
+// health deep(鍵の確認)
+{
+  const realF = globalThis.fetch;
+  globalThis.fetch = async () => new Response("[]", { status: 200, headers: { "github-authentication-token-expiration": "2027-12-08 00:00:00 UTC" } });
+  const mod = await import("./index.js?deep1");
+  let r = await mod.default.fetch(req("GET", "/health?deep=1"), env); let j = await r.json();
+  ok("deep health: 鍵OK → ok:true", r.status === 200 && j.ok === true && j.github === "ok" && j.tokenExpires === "2027-12-08 00:00:00 UTC", JSON.stringify(j));
+  globalThis.fetch = async () => new Response('{"message":"Bad credentials"}', { status: 401 });
+  const mod2 = await import("./index.js?deep2");
+  r = await mod2.default.fetch(req("GET", "/health?deep=1"), env); j = await r.json();
+  ok("deep health: 鍵切れ → ok:false・本文は返さない", j.ok === false && j.github === "error" && j.githubStatus === 401 && !JSON.stringify(j).includes("Bad credentials"), JSON.stringify(j));
+  globalThis.fetch = realF;
+}
 // health
 {
   const r = await worker.fetch(req("GET", "/health"), env);
