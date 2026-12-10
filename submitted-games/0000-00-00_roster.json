@@ -1,7 +1,7 @@
 {
   "app": "peccino-roster",
   "version": 1,
-  "updatedAt": 1792937311943,
+  "updatedAt": 1796917266197,
   "players": [
     {
       "key": "谷本大知",
@@ -217,7 +217,7 @@
       "key": "new_mvnwjyrqwo3k4",
       "name": "野呂光",
       "number": "22",
-      "position": "内野手",
+      "position": "外野手",
       "sub_position": "",
       "throws": "右",
       "bats": "右",
@@ -526,6 +526,20 @@
       "name": "あんな",
       "number": "106",
       "position": "スタッフ（選手以外）",
+      "sub_position": "",
+      "throws": "右",
+      "bats": "右",
+      "age": "",
+      "role_and_join_year": "2026年度入団",
+      "career": "",
+      "pr": "",
+      "active": true
+    },
+    {
+      "key": "new_mxhq589hbmvyi",
+      "name": "助っ人",
+      "number": "",
+      "position": "外野手",
       "sub_position": "",
       "throws": "右",
       "bats": "右",
