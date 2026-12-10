@@ -1,7 +1,7 @@
 {
   "app": "peccino-roster",
   "version": 1,
-  "updatedAt": 1796917266197,
+  "updatedAt": 1796917286513,
   "players": [
     {
       "key": "谷本大知",
@@ -538,6 +538,20 @@
     {
       "key": "new_mxhq589hbmvyi",
       "name": "助っ人",
+      "number": "",
+      "position": "外野手",
+      "sub_position": "",
+      "throws": "右",
+      "bats": "右",
+      "age": "",
+      "role_and_join_year": "2026年度入団",
+      "career": "",
+      "pr": "",
+      "active": true
+    },
+    {
+      "key": "new_mxhq5nxtp5br1",
+      "name": "助っ人2",
       "number": "",
       "position": "外野手",
       "sub_position": "",
