@@ -1,7 +1,7 @@
 {
   "app": "peccino-roster",
   "version": 1,
-  "updatedAt": 1796917286513,
+  "updatedAt": 1796917325723,
   "players": [
     {
       "key": "谷本大知",
@@ -441,7 +441,7 @@
       "key": "将軍",
       "name": "将軍",
       "number": "72",
-      "position": "スタッフ（選手以外）",
+      "position": "外野手",
       "sub_position": "",
       "throws": "右",
       "bats": "右",
