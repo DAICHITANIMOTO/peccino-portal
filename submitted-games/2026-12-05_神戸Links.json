@@ -1,7 +1,7 @@
 {
   "app": "peccino-score-input",
   "version": 1,
-  "exportedAt": "2026-12-10T15:49:03.764Z",
+  "exportedAt": "2026-12-11T12:09:22.794Z",
   "game": {
     "date": "2026-12-05",
     "opponent": "神戸Links",
@@ -402,7 +402,7 @@
       "wp": 0,
       "note": "",
       "decision": "負",
-      "pitches": 0
+      "pitches": 53
     },
     {
       "order": 2,
@@ -418,7 +418,7 @@
       "wp": 0,
       "note": "",
       "decision": "",
-      "pitches": 0
+      "pitches": 49
     },
     {
       "order": 3,
@@ -434,7 +434,7 @@
       "wp": 0,
       "note": "",
       "decision": "",
-      "pitches": 0
+      "pitches": 43
     },
     {
       "order": 4,
